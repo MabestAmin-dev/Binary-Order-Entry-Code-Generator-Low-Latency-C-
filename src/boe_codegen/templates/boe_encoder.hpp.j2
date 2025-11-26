@@ -1,0 +1,103 @@
+#pragma once
+
+#include "BOE_Messages.hpp"
+
+#include <cstring>
+#include <span>
+#include <vector>
+
+namespace {{ schema.namespace }}::encoder {
+
+namespace detail {
+
+template <typename T>
+inline void write_integral(T value, std::vector<std::uint8_t>& out) {
+    for (std::size_t i = 0; i < sizeof(T); ++i) {
+        out.push_back(static_cast<std::uint8_t>((static_cast<std::uint64_t>(value) >> (8 * i)) & 0xFF));
+    }
+}
+
+inline void write_string(const std::string& value, std::vector<std::uint8_t>& out) {
+    write_integral<std::uint16_t>(static_cast<std::uint16_t>(value.size()), out);
+    out.insert(out.end(), value.begin(), value.end());
+}
+
+inline void write_optional_flag(bool engaged, std::vector<std::uint8_t>& out) {
+    out.push_back(static_cast<std::uint8_t>(engaged ? 1 : 0));
+}
+
+} // namespace detail
+
+{% macro cpp_value(value) -%}
+{%- if value is string -%}
+    {%- if value.startswith('0x') or value.startswith('0X') -%}
+{{ value }}
+    {%- elif value.startswith('"') or value.startswith("'") -%}
+{{ value }}
+    {%- else -%}
+"{{ value }}"
+    {%- endif -%}
+{%- else -%}
+{{ value }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro emit_field_encode(field, accessor) -%}
+{%- if field.type in ['uint8', 'uint16', 'uint32', 'uint64', 'int8', 'int16', 'int32', 'int64'] -%}
+detail::write_integral({{ accessor }}, payload);
+{%- elif field.type == 'string' -%}
+detail::write_string({{ accessor }}, payload);
+{%- elif field.type == 'char' -%}
+payload.push_back(static_cast<std::uint8_t>({{ accessor }}));
+{%- else -%}
+static_assert(sizeof({{ accessor }}) != 0, "Unsupported field type {{ field.type }}");
+{%- endif -%}
+{%- endmacro %}
+
+{% for message in schema.messages %}
+inline std::vector<std::uint8_t> encode(const {{ message.name }}& message, Status& status) {
+    std::vector<std::uint8_t> payload;
+    payload.reserve(128);
+
+    detail::write_integral<std::uint16_t>({{ '%#04x' % message.msg_type }}, payload);
+
+    {% for field in message.fields %}
+    {%- if field.category.value == 'constant' %}
+    {{ emit_field_encode(field, cpp_value(field.default)) }}
+    {%- elif field.category.value == 'optional' %}
+    detail::write_optional_flag(message.{{ field.name }}.has_value(), payload);
+    if (message.{{ field.name }}) {
+        {{ emit_field_encode(field, '*(message.' + field.name + ')') }}
+    }
+    {%- else %}
+    {{ emit_field_encode(field, 'message.' + field.name) }}
+    {%- endif %}
+    {% endfor %}
+
+    {% for group in message.groups %}
+    detail::write_integral<std::uint16_t>(static_cast<std::uint16_t>(message.{{ group.name }}.size()), payload);
+    for (const auto& item : message.{{ group.name }}) {
+        {% for field in group.fields %}
+        {{ emit_field_encode(field, 'item.' + field.name) }}
+        {% endfor %}
+    }
+    {% endfor %}
+
+    {% for param in message.param_groups %}
+    detail::write_optional_flag(message.{{ param.name|snake }}.has_value(), payload);
+    if (message.{{ param.name|snake }}) {
+        const auto& param = *message.{{ param.name|snake }};
+        {% for field in param.fields %}
+        {{ emit_field_encode(field, 'param.' + field.name) }}
+        {% endfor %}
+    }
+    {% endfor %}
+
+    status.ok = true;
+    status.code = 0;
+    status.message.clear();
+    return payload;
+}
+
+{% endfor %}
+} // namespace {{ schema.namespace }}::encoder

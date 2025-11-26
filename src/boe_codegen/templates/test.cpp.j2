@@ -1,0 +1,111 @@
+#include "BOE_Decoder.hpp"
+#include "BOE_Encoder.hpp"
+#include "BOE_Stream.hpp"
+
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <vector>
+#include <stdexcept>
+
+namespace {
+
+std::vector<std::uint8_t> read_binary_file(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("Unable to open file: " + path);
+    }
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), {});
+}
+
+void dump_payload(const std::vector<std::uint8_t>& payload) {
+    for (std::size_t i = 0; i < payload.size(); ++i) {
+        if (i && (i % 16 == 0)) {
+            std::cout << '\n';
+        }
+        std::cout << std::hex << std::setw(2) << std::setfill('0')
+                  << static_cast<int>(payload[i]) << ' ';
+    }
+    std::cout << std::dec << '\n';
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    using namespace {{ schema.namespace }};
+
+    Status status{};
+
+{% set reference_message = schema.messages[0] %}
+    {{ reference_message.name }} reference{};
+{% for field in reference_message.fields %}
+    {%- if field.category.value == 'constant' %}
+    (void)reference;
+    {%- elif field.category.value == 'optional' %}
+    reference.{{ field.name }} = {};
+        {%- if field.type in ['uint8', 'uint16', 'uint32', 'uint64', 'int8', 'int16', 'int32', 'int64'] %}
+    *reference.{{ field.name }} = 1;
+        {%- elif field.type == 'string' %}
+    *reference.{{ field.name }} = "sample";
+        {%- elif field.type == 'char' %}
+    *reference.{{ field.name }} = 'A';
+        {%- endif %}
+    {%- else %}
+        {%- if field.type in ['uint8', 'uint16', 'uint32', 'uint64', 'int8', 'int16', 'int32', 'int64'] %}
+    reference.{{ field.name }} = 1;
+        {%- elif field.type == 'string' %}
+    reference.{{ field.name }} = "sample";
+        {%- elif field.type == 'char' %}
+    reference.{{ field.name }} = 'A';
+        {%- endif %}
+    {%- endif %}
+{% endfor %}
+
+{% for group in reference_message.groups %}
+    reference.{{ group.name }}.push_back({{ reference_message.name }}::{{ group.name }}Item{});
+{% endfor %}
+
+{% for param in reference_message.param_groups %}
+    reference.{{ param.name|snake }} = {{ reference_message.name }}::{{ param.name }}{};
+{% endfor %}
+
+    const auto payload = encoder::encode(reference, status);
+    if (!status.ok) {
+        std::cerr << "Encoding failed: " << status.message << "\n";
+        return 1;
+    }
+
+    std::cout << "Encoded payload (" << payload.size() << " bytes):\n";
+    dump_payload(payload);
+
+    {{ reference_message.name }} roundtrip{};
+    if (!decoder::decode(std::span<const std::uint8_t>(payload.data(), payload.size()), roundtrip, status)) {
+        std::cerr << "Decoding failed: " << status.message << "\n";
+        return 1;
+    }
+
+    std::cout << "Round-trip successful for message type 0x" << std::hex
+              << {{ '%#04x' % reference_message.msg_type }} << std::dec << "\n";
+
+    if (argc > 1) {
+        try {
+            const auto external = read_binary_file(argv[1]);
+            Status feed_status{};
+            stream::dispatch(std::span<const std::uint8_t>(external.data(), external.size()),
+                              [](const auto& msg) {
+                                  std::cout << "Dispatched message received.\n";
+                                  (void)msg;
+                              },
+                              feed_status);
+            if (!feed_status.ok) {
+                std::cerr << "Dispatch failed: " << feed_status.message << "\n";
+                return 1;
+            }
+        } catch (const std::exception& ex) {
+            std::cerr << ex.what() << "\n";
+            return 1;
+        }
+    }
+
+    return 0;
+}

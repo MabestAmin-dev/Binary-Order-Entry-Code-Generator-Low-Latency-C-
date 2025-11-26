@@ -1,0 +1,86 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace {{ schema.namespace }} {
+
+struct Status {
+    bool ok{true};
+    std::uint16_t code{0};
+    std::string message{};
+};
+
+{% macro cpp_type(field) -%}
+{%- set mapping = {
+    'uint8': 'std::uint8_t',
+    'uint16': 'std::uint16_t',
+    'uint32': 'std::uint32_t',
+    'uint64': 'std::uint64_t',
+    'int8': 'std::int8_t',
+    'int16': 'std::int16_t',
+    'int32': 'std::int32_t',
+    'int64': 'std::int64_t',
+    'char': 'char',
+    'string': 'std::string'
+} -%}
+{{ mapping.get(field.type, field.type) }}
+{%- endmacro %}
+
+{% macro cpp_value(value) -%}
+{%- if value is string -%}
+    {%- if value.startswith('0x') or value.startswith('0X') -%}
+{{ value }}
+    {%- elif value.startswith('"') or value.startswith("'") -%}
+{{ value }}
+    {%- else -%}
+"{{ value }}"
+    {%- endif -%}
+{%- else -%}
+{{ value }}
+{%- endif -%}
+{%- endmacro %}
+
+{% for message in schema.messages %}
+struct {{ message.name }} {
+    static constexpr std::uint16_t message_type = {{ '%#04x' % message.msg_type }};
+
+    {% for field in message.fields %}
+    {%- if field.category.value == 'constant' %}
+    static constexpr {{ cpp_type(field) }} {{ field.name }} = {{ cpp_value(field.default) }};
+    {%- elif field.category.value == 'optional' %}
+    std::optional<{{ cpp_type(field) }}> {{ field.name }}{};
+    {%- else %}
+    {{ cpp_type(field) }} {{ field.name }}
+        {%- if field.default is not none %}
+        = {{ cpp_value(field.default) }};
+        {%- else %}
+        {};
+        {%- endif %}
+    {%- endif %}
+    {% endfor %}
+
+    {% for group in message.groups %}
+    struct {{ group.name }}Item {
+        {% for field in group.fields %}
+        {{ cpp_type(field) }} {{ field.name }}{};
+        {% endfor %}
+    };
+    std::vector<{{ group.name }}Item> {{ group.name }}{};
+    {% endfor %}
+
+    {% for param in message.param_groups %}
+    struct {{ param.name }} {
+        {% for field in param.fields %}
+        {{ cpp_type(field) }} {{ field.name }}{};
+        {% endfor %}
+    };
+    std::optional<{{ param.name }}> {{ param.name|snake }}{};
+    {% endfor %}
+};
+
+{% endfor %}
+} // namespace {{ schema.namespace }}

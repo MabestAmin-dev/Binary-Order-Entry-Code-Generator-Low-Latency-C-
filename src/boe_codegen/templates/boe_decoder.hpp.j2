@@ -1,0 +1,172 @@
+#pragma once
+
+#include "BOE_Messages.hpp"
+
+#include <span>
+#include <type_traits>
+
+namespace {{ schema.namespace }}::decoder {
+
+namespace detail {
+
+struct Reader {
+    std::span<const std::uint8_t> data;
+    std::size_t cursor{0};
+    Status status{};
+
+    explicit Reader(std::span<const std::uint8_t> bytes) : data(bytes) {}
+
+    bool require(std::size_t n) {
+        if (cursor + n > data.size()) {
+            status.ok = false;
+            status.code = 1;
+            status.message = "Buffer underrun";
+            return false;
+        }
+        return true;
+    }
+
+    template <typename T>
+    T read_integral() {
+        if (!require(sizeof(T))) {
+            return {};
+        }
+        using Unsigned = std::make_unsigned_t<T>;
+        Unsigned accum{};
+        for (std::size_t i = 0; i < sizeof(T); ++i) {
+            accum |= static_cast<Unsigned>(static_cast<std::uint64_t>(data[cursor++]) << (8 * i));
+        }
+        return static_cast<T>(accum);
+    }
+
+    bool read_flag() {
+        if (!require(1)) {
+            return false;
+        }
+        return data[cursor++] != 0;
+    }
+
+    std::string read_string() {
+        auto length = read_integral<std::uint16_t>();
+        if (!require(length)) {
+            return {};
+        }
+        std::string result(reinterpret_cast<const char*>(data.data() + cursor), length);
+        cursor += length;
+        return result;
+    }
+};
+
+} // namespace detail
+
+{% macro cpp_value(value) -%}
+{%- if value is string -%}
+    {%- if value.startswith('0x') or value.startswith('0X') -%}
+{{ value }}
+    {%- elif value.startswith('"') or value.startswith("'") -%}
+{{ value }}
+    {%- else -%}
+"{{ value }}"
+    {%- endif -%}
+{%- else -%}
+{{ value }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro integral_type(field) -%}
+{%- set mapping = {
+    'uint8': 'std::uint8_t',
+    'uint16': 'std::uint16_t',
+    'uint32': 'std::uint32_t',
+    'uint64': 'std::uint64_t',
+    'int8': 'std::int8_t',
+    'int16': 'std::int16_t',
+    'int32': 'std::int32_t',
+    'int64': 'std::int64_t'
+} -%}
+{{ mapping.get(field.type, field.type) }}
+{%- endmacro %}
+
+{% macro assign_field(field, target, reader) -%}
+{%- if field.type in ['uint8', 'uint16', 'uint32', 'uint64', 'int8', 'int16', 'int32', 'int64'] -%}
+{{ target }} = {{ reader }}.read_integral<{{ integral_type(field) }}>();
+{%- elif field.type == 'string' -%}
+{{ target }} = {{ reader }}.read_string();
+{%- elif field.type == 'char' -%}
+{{ target }} = static_cast<char>({{ reader }}.read_integral<std::uint8_t>());
+{%- else -%}
+static_assert(sizeof({{ target }}) != 0, "Unsupported field type {{ field.type }}");
+{%- endif -%}
+{%- endmacro %}
+
+{% for message in schema.messages %}
+inline bool decode(std::span<const std::uint8_t> raw, {{ message.name }}& out, Status& status) {
+    detail::Reader reader(raw);
+
+    const auto type = reader.read_integral<std::uint16_t>();
+    if (type != {{ '%#04x' % message.msg_type }}) {
+        status.ok = false;
+        status.code = 2;
+        status.message = "Unexpected message type";
+        return false;
+    }
+
+    {% for field in message.fields %}
+    {%- if field.category.value == 'constant' %}
+    {%- if field.type in ['uint8', 'uint16', 'uint32', 'uint64', 'int8', 'int16', 'int32', 'int64'] %}
+    (void)reader.read_integral<{{ integral_type(field) }}>();
+    {%- elif field.type == 'string' %}
+    (void)reader.read_string();
+    {%- elif field.type == 'char' %}
+    (void)reader.read_integral<std::uint8_t>();
+    {%- else %}
+    reader.status.ok = false;
+    reader.status.code = 3;
+    reader.status.message = "Unsupported constant field type";
+    return false;
+    {%- endif %}
+    {%- elif field.category.value == 'optional' %}
+    if (reader.read_flag()) {
+        out.{{ field.name }} = {};
+        {{ assign_field(field, '*out.' + field.name, 'reader') }}
+    } else {
+        out.{{ field.name }}.reset();
+    }
+    {%- else %}
+    {{ assign_field(field, 'out.' + field.name, 'reader') }}
+    {%- endif %}
+    {% endfor %}
+
+    {% for group in message.groups %}
+    {
+        const auto count = reader.read_integral<std::uint16_t>();
+        out.{{ group.name }}.clear();
+        out.{{ group.name }}.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            {{ message.name }}::{{ group.name }}Item item{};
+            {% for field in group.fields %}
+            {{ assign_field(field, 'item.' + field.name, 'reader') }}
+            {% endfor %}
+            out.{{ group.name }}.push_back(item);
+        }
+    }
+    {% endfor %}
+
+    {% for param in message.param_groups %}
+    if (reader.read_flag()) {
+        out.{{ param.name|snake }} = {{ message.name }}::{{ param.name }}{};
+        auto& param = *out.{{ param.name|snake }};
+        {% for field in param.fields %}
+        {{ assign_field(field, 'param.' + field.name, 'reader') }}
+        {% endfor %}
+    } else {
+        out.{{ param.name|snake }}.reset();
+    }
+    {% endfor %}
+
+    status = reader.status;
+    return status.ok;
+}
+
+{% endfor %}
+} // namespace {{ schema.namespace }}::decoder

@@ -1,0 +1,45 @@
+#pragma once
+
+#include "BOE_Decoder.hpp"
+
+#include <span>
+
+namespace {{ schema.namespace }}::stream {
+
+inline std::uint16_t peek_type(std::span<const std::uint8_t> raw, Status& status) {
+    if (raw.size() < sizeof(std::uint16_t)) {
+        status.ok = false;
+        status.code = 10;
+        status.message = "Payload too small";
+        return 0;
+    }
+    return static_cast<std::uint16_t>(raw[0]) | (static_cast<std::uint16_t>(raw[1]) << 8);
+}
+
+template <typename Handler>
+bool dispatch(std::span<const std::uint8_t> raw, Handler&& handler, Status& status) {
+    const auto type = peek_type(raw, status);
+    if (!status.ok) {
+        return false;
+    }
+
+    switch (type) {
+    {% for message in schema.messages %}
+    case {{ '%#04x' % message.msg_type }}: {
+        {{ message.name }} decoded{};
+        if (!decoder::decode(raw, decoded, status)) {
+            return false;
+        }
+        handler(decoded);
+        return true;
+    }
+    {% endfor %}
+    default:
+        status.ok = false;
+        status.code = 11;
+        status.message = "Unsupported message type";
+        return false;
+    }
+}
+
+} // namespace {{ schema.namespace }}::stream

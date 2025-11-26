@@ -1,0 +1,103 @@
+exchange: C1
+protocol: BOE
+version: 2_12_70
+namespace: mabest::cboe
+messages:
+  - name: LoginRequest
+    msg_type: 0x55
+    description: Basic login message for establishing a BOE session.
+    fields:
+      - name: StartOfMessage
+        type: uint16
+        size: 2
+        category: constant
+        default: 0x2abc
+        description: BOE framing marker.
+      - name: MessageLength
+        type: uint16
+        size: 2
+        description: Total payload bytes that follow.
+      - name: SessionId
+        type: uint64
+        size: 8
+        description: Unique session identifier provided by the exchange.
+      - name: Username
+        type: string
+        size: 10
+        description: Trader username.
+      - name: Password
+        type: string
+        size: 12
+        category: optional
+        description: Optional password credential supplied during resets.
+    param_groups:
+      - name: RiskParameters
+        description: Optional limits negotiated per session.
+        fields:
+          - name: MaxOrderQuantity
+            type: uint32
+            size: 4
+            description: Maximum single order quantity allowed.
+          - name: MaxNotional
+            type: uint64
+            size: 8
+            description: Aggregate notional limit.
+  - name: NewOrder
+    msg_type: 0x65
+    description: Submit a new order on the exchange.
+    fields:
+      - name: StartOfMessage
+        type: uint16
+        size: 2
+        category: constant
+        default: 0x2abc
+      - name: MessageLength
+        type: uint16
+        size: 2
+      - name: SessionId
+        type: uint64
+        size: 8
+      - name: ClientOrderId
+        type: uint64
+        size: 8
+      - name: Symbol
+        type: string
+        size: 8
+      - name: Side
+        type: char
+        size: 1
+        enum:
+          values: ["B", "S"]
+      - name: Quantity
+        type: uint32
+        size: 4
+        range:
+          min: 1
+          max: 100000
+      - name: Price
+        type: uint32
+        size: 4
+    groups:
+      - name: RoutingInstructions
+        description: Optional routing targets with priorities.
+        min_occurs: 0
+        fields:
+          - name: DestinationId
+            type: uint16
+            size: 2
+          - name: Priority
+            type: uint8
+            size: 1
+          - name: Flags
+            type: uint8
+            size: 1
+    param_groups:
+      - name: Discretion
+        description: Optional discretionary instructions.
+        fields:
+          - name: DiscretionPrice
+            type: uint32
+            size: 4
+          - name: DiscretionQuantity
+            type: uint32
+            size: 4
